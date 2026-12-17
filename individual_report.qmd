@@ -417,3 +417,39 @@ animate(anim_plot, nframes = 8, fps = 1, end_pause = 3,
 
 For nitrogen dioxide (NO ₂) and PM ₂ ₅, the trend line is almost horizontal, and the correlation is close to zero: administrative regions and years that receive more subsidies have not brought significant improvements in air quality. The differences between administrative regions far outweigh the impact of subsidies. Even with moderate subsidies, Manhattan still has the highest concentration of nitrogen dioxide, while Staten Island has the lowest concentration. The concentration of ozone increases significantly with the distribution of subsidies, but this is only a coincidence in time and not a sign that electric vehicles will produce ozone. Subsidies will peak in 2023 and 2024, and the concentration of ozone in the summer of these two years is also abnormally high, which largely depends on heat and sunlight.
 These results are consistent with the research I consulted in the summary report. A study in California found that with the popularity of electric vehicles, nitrogen dioxide concentrations have decreased, but the most conclusive evidence comes from comparing five-year data from approximately 1700 communities. Due to the fact that the data only covers five administrative regions with a time span of five years, and the proportion of electric vehicles in all vehicles is still very small, our data is too rough to detect such a significant impact.
+
+## References
+
+Atlas Public Policy. (2026). *State EV registration data: New York* [Data set]. Atlas EV Hub.
+<https://www.atlasevhub.com/market-data/state-ev-registration-data/>
+
+Eckel, S. P., Chen, F., Silva, S. J., Goldberg, D. L., Johnston, J., Palinkas, L. A., Campos, A.,
+Franco, W., & Garcia, E. (2026). Zero-emissions vehicle adoption and satellite-measured NO~2~ air
+pollution in California, USA, from 2019 to 2023: A longitudinal observational study. *The Lancet
+Planetary Health, 10*, 101379. <https://doi.org/10.1016/j.lanplh.2025.101379>
+
+Garcia, E., Johnston, J., McConnell, R., Palinkas, L., & Eckel, S. P. (2023). California's early
+transition to electric vehicles: Observed health and air quality co-benefits. *Science of the
+Total Environment, 867*, 161761. <https://doi.org/10.1016/j.scitotenv.2023.161761>
+
+Internal Revenue Service. (2025). *Credits for new clean vehicles purchased in 2023 or after.*
+<https://www.irs.gov/credits-deductions/credits-for-new-clean-vehicles-purchased-in-2023-or-after>
+
+New York City Department of Health and Mental Hygiene. (n.d.). *UHF codes: United Hospital Fund
+neighborhoods and ZIP codes* [Table]. <https://www.nyc.gov/assets/doh/downloads/pdf/ah/zipcodetable.pdf>.
+Machine-readable copy: <https://github.com/erikgregorywebb/nyc-housing/blob/master/Data/nyc-zip-codes.csv>
+
+New York City Department of Health and Mental Hygiene. (2025). *Air quality and health impacts*
+[Data set]. NYC Open Data. <https://data.cityofnewyork.us/Environment/Air-Quality-and-Health-Impacts/c3uy-2p5r>
+
+New York City Taxi and Limousine Commission. (2023). *Green Rides Initiative* [Adopted rule].
+<https://rules.cityofnewyork.us/rule/green-rides-initiative/>
+
+NYSERDA. (2025). *NYSERDA electric vehicle Drive Clean Rebate data: Beginning 2017* [Data set].
+data.ny.gov. <https://data.ny.gov/Energy-Environment/NYSERDA-Electric-Vehicle-Drive-Clean-Rebate-Data-B/thd2-fu8y>
+
+::: {.callout-note title="AI Usage Statement" collapse="true"}
+
+AI was used to help write the code in this project .
+
+:::
