@@ -1,0 +1,419 @@
+---
+title: "Counting New York City's Electric Vehicles"
+subtitle: "STA 9750 Individual Report · Breathe Easy Team"
+author: Xingli(Smimon) Wang
+date: last-modified
+format:
+  html:
+    toc: true
+    toc-depth: 2
+    code-fold: true
+    code-summary: "Show the code"
+    code-tools: true
+    df-print: paged
+execute:
+  warning: false
+  message: false
+---
+
+## Introduction
+
+Our team has raised a core question: Have government subsidies and infrastructure construction for electric vehicles (EVs) increased their usage and improved the air quality in New York City? We are each responsible for a link in this chain. My specific question is at the forefront:
+
+> **How many electric vehicles are registered in each New York City borough, how many are added
+> each year, and do those changes line up with the timing of EV incentive policies?**
+
+All other parts of our project rely on this number. The coverage of charging stations, electrification of ride hailing services, and air quality are only meaningful when compared to the actual number of electric vehicles on the road. This report provides a detailed introduction on how I searched and cleaned up this data, what the data revealed, how I linked it to state and federal policies, and the subsidy and air quality scatter plot I drew for the final summary report..
+
+## My Role in the Project
+
+At the beginning of the project, I was responsible for the first sub question: to count the number of electric vehicle registrations in the five boroughs of New York City and measure the annual increase. The goal is to provide a reliable denominator for the team so that other analyses (such as the number of charging stations per electric vehicle, the size of the ride hailing fleet, air quality, etc.) can be based on it.
+
+Along the way my role grew in three directions:
+
+1. **EV registrations (my core question).** I found a data source containing real historical snapshots, cleaned it up, matched postal codes with administrative regions, and generated the year-end totals and annual new data we used in the presentation and summary report.
+2. **Supporting teammates on policy data.** I assisted Fateen in researching the For-Hire Vehicle (FHV) dataset of the Taxi and Taxi and Limousine Commission (TLC) and studied the policies behind it. I also collected data on "Drive Clean Rebate" in New York State, which overlaps with Rayyong's research work, and used this data to validate the surge in registration rates I observed in 2023.
+3. **Final report.** I have written the section on 'Relationship with Previous Work' and created a scatter plot comparing electric vehicle subsidies with air quality.
+
+```{r}
+#| label: setup
+#| code-fold: false
+
+library(tidyverse)   
+library(data.table)  
+library(scales)      
+library(gganimate)   
+library(knitr)       
+
+# Folder fordownloaded file
+DATA_DIR <- "data/individual"
+dir.create(DATA_DIR, showWarnings = FALSE, recursive = TRUE)
+
+#fixed color  used in chart
+borough_colors <- c("Queens"        = "#2a78d6",
+                    "Brooklyn"      = "#eb6834",
+                    "Manhattan"     = "#1baf7a",
+                    "Staten Island" = "#eda100",
+                    "Bronx"         = "#e87ba4")
+borough_order <- names(borough_colors)
+```
+
+## Finding the Right Data
+
+### First attempt: NYSERDA's registration file
+
+My first source of information is the vehicle registration documents released by the New York State Energy Research and Development Agency (NYSERDA). The file contains approximately 2.8 million lines of data, but each line only includes postal code, registration date, vehicle ID, and "DMV ID". After some research, I found that the "DMV ID" is a "snapshot number": the same car will appear under multiple different IDs, and each ID corresponds to one DMV export of its valid registration list. The problem is that the file never specifies the shooting time for each snapshot, so I cannot determine which ID represents the end of 2021, the end of 2022, and so on. In addition, the data in this file also ends in 2022.
+
+### The solution: Atlas EV Hub
+
+Later I found Atlas EV Hub, which republished the same DMV data and added two key extra columns: 'DMV snapshot ID' and 'DMV snapshot (date)'. Each snapshot is dated monthly until 2026. Each snapshot lists all electric vehicles (pure electric vehicles and plug-in hybrid vehicles) registered valid on that date, so the number of vehicles in the snapshot is the number of electric vehicles registered in New York at that time.
+
+Due to the large size of files and my poor network environment. Downloading Raw is a painful process. I spent a lot of time figuring out how to download the original file only when it is missing, and save the processed small file so that the subsequent rendering can completely skip the time-consuming steps.
+
+```{r}
+#| label: download-atlas
+
+atlas_url  <- "https://www.atlasevhub.com/public/dmv/NY_EV_Registrations_10_2026.csv"
+atlas_file <- file.path(DATA_DIR, "NY_EV_Registrations_10_2026.csv")
+
+if (!file.exists(atlas_file)) {
+  options(timeout = 3600)
+  # Download to a temporary 
+  temp_file <- file.path(DATA_DIR, "atlas_download_temp.csv")
+  download.file(atlas_url, destfile = temp_file, mode = "wb")
+  file.rename(temp_file, atlas_file)
+}
+```
+
+## Cleaning the Registration Data
+
+### The date was hidden inside text
+
+The snapshot date is not stored in the form of a date, but is hidden in a text label, for example:
+"DMV snapshot (1/2/2024)"is preceded by some text and the date is enclosed in parentheses. At that time, we hadn't talked about regular expressions in class, so I wasted a huge of time trying to manually split the text. Finally, I asked Professor Weylandt for help. The str_extract() is the "key word".
+```{r}
+#| label: date-demo
+#| code-fold: false
+
+example <- c("DMV Snapshot (1/2/2024)", "DMV Snapshot (12/2/2019)")
+
+# Step 1: pull out just the date between the parentheses
+date_text <- str_extract(example, "\\d{1,2}/\\d{1,2}/\\d{4}")
+date_text
+
+# Step 2: convert the text into a real Date (month/day/four-digit year)
+as.Date(date_text, format = "%m/%d/%Y")
+```
+### Registration data snapshot  
+
+Each snapshot records a moment, so I need one snapshot pre year. I choose the first snapshot of January each year to represent the end of the previous year: the snapshot of January 2022 represents the total end of 2021, and so on. To measure the number of new electric vehicles added in 2021, I also need the year-end total for 2020, so I will use the snapshot from January 2021 as a benchmark.
+
+The vehicle registration in New York State is valid for two years.Each snapshot lists the current valid vehicle registration information, and renewal will update existing records instead of adding new ones. I confirmed this in the NYSERDA file, which has a unique vehicle ID: in the January 2022 snapshot, 87565 rows of data matched exactly 87565 different vehicles. Since I only use one snapshot per year, each car can only be counted once a year at most, and the number of new additions per year is calculated by subtracting last year's total from this year's total.
+
+###  ZIP codes to boroughs
+The data is organized by postal code. I found an open-source table that corresponds the postal codes of New York City to administrative districts, and then merges these two tables by postal code.
+
+```{r}
+#| label: process-atlas
+
+processed_file <- file.path(DATA_DIR, "nyc_ev_yearend.csv")
+
+if (!file.exists(processed_file)) {
+
+  # ---- Read only the 3 columns we need --------------------------------
+  ev_raw <- fread(atlas_file,
+                  select = c("ZIP Code", "Vehicle Count", "DMV Snapshot (Date)")) |>
+    as_tibble() |>
+    rename(zip = `ZIP Code`, count = `Vehicle Count`, snapshot = `DMV Snapshot (Date)`)
+
+  # ---- Snapshot -------------------
+  yearend_snapshots <- ev_raw |>
+    distinct(snapshot) |>                                    # ~100 labels, not 10 million
+    mutate(snap_date = mdy(str_extract(snapshot, "\\d{1,2}/\\d{1,2}/\\d{4}")),
+           snap_year = year(snap_date)) |>
+    filter(month(snap_date) == 1, snap_year %in% 2021:2026) |>
+    slice_min(snap_date, n = 1, by = snap_year) |>           # first January snapshot
+    mutate(year = snap_year - 1)                             # Jan 2022 -> end of 2021
+
+  ev_jan <- ev_raw |>
+    inner_join(yearend_snapshots, by = "snapshot") |>        # keep the 6 chosen snapshots
+    mutate(zip = substr(as.character(zip), 1, 5))           # "11229-1234" -> "11229"
+
+  # ---- ZIP code ----------------------------------
+ # NYC Health Department's UHF ZIP code table: 178 ZIP codes, one borough each
+  zip_lookup <- read_csv(
+    "https://raw.githubusercontent.com/erikgregorywebb/nyc-housing/master/Data/nyc-zip-codes.csv",
+    col_types = cols(.default = col_character())) |>   # read ZIP codes as text, not numbers
+    select(zip = ZipCode, borough = Borough)
+
+  # ---- Join then total by year and borough ----------------------------
+  ev_yearend <- ev_jan |>
+    inner_join(zip_lookup, by = "zip") |>                    # drops ZIP codes outside NYC
+    summarize(ev_total = sum(count, na.rm = TRUE), .by = c(year, borough)) |>
+    arrange(borough, year) |>
+    mutate(new_ev = ev_total - lag(ev_total), .by = borough) 
+
+  # later renders skip 
+  write_csv(ev_yearend, processed_file)
+}
+
+
+ev_yearend <- read_csv(processed_file, show_col_types = FALSE) |>
+  mutate(borough = factor(borough, levels = borough_order))  
+
+# Citywide totals 
+nyc_total <- ev_yearend |>
+  summarize(ev_total = sum(ev_total), .by = year) |>
+  arrange(year) |>
+  mutate(new_ev = ev_total - lag(ev_total))
+```
+
+
+## Results: EV Registrations by Borough
+```{r}
+#| label: tbl-yearend
+#| tbl-cap: "Registered EVs at year end, by borough, with citywide net additions"
+
+ev_yearend |>
+  filter(year >= 2021) |>
+  select(year, borough, ev_total) |>
+  pivot_wider(names_from = borough, values_from = ev_total) |>
+  left_join(nyc_total, by = "year") |>
+  rename(Year = year, `NYC Total` = ev_total, `NYC New` = new_ev) |>
+  kable(format.args = list(big.mark = ","))
+```
+The number of EVs registered in New York City **more than quadrupled in four years**, from about
+18,500 at the end of 2021 to about 78,600 at the end of 2025. Queens has the most EVs throughout.
+
+```{r}
+#| label: fig-total
+#| fig-cap: "Registered EVs at year end, by borough"
+#| fig-width: 9
+#| fig-height: 5.5
+
+plot_data <- ev_yearend |>
+  filter(year >= 2021) |>
+  # The first factor level is stacked on top, so Queens (largest) goes last = bottom
+  mutate(borough = factor(borough, levels = rev(borough_order)))
+
+labels_total <- nyc_total |>
+  filter(year >= 2021) |>
+  mutate(label = paste0(comma(ev_total), "\n(+", comma(new_ev), ")"))
+
+ggplot(plot_data, aes(x = factor(year), y = ev_total, fill = borough)) +
+  geom_col(width = 0.65, color = "white", linewidth = 0.6) +
+  geom_text(data = labels_total,
+            aes(x = factor(year), y = ev_total, label = label),
+            inherit.aes = FALSE, vjust = -0.25, size = 3.4, lineheight = 0.9, color = "grey20") +
+  scale_fill_manual(values = borough_colors, breaks = borough_order) +
+  scale_y_continuous(labels = comma, expand = expansion(mult = c(0, 0.15))) +
+  labs(title    = "Registered EVs in New York City by borough, 2021–2025",
+       subtitle = "Year-end totals (BEV + PHEV); label shows NYC total and (+ new that year)",
+       x = NULL, y = "Registered EVs", fill = "Borough",
+       caption  = "Source: Atlas EV Hub, NY DMV registration snapshots (January of following year)") +
+  theme_minimal(base_size = 12) +
+  theme(panel.grid.major.x = element_blank(),
+        panel.grid.minor   = element_blank(),
+        plot.title         = element_text(face = "bold"))
+```
+
+The annual increase in quantity more clearly demonstrates the development trend of the electric vehicle market. **2023 is the fastest growing year to date, with 24120 new electric vehicles added to the city, three times the number from the previous year. Queens alone added 12353 vehicles, several times the total number added in any other year. Afterwards, the growth rate slowed down: the net new additions decreased to about 18600 vehicles in 2024, and further decreased to 9561 vehicles in 2025.
+```{r}
+#| label: fig-new
+#| fig-cap: "Net new EV registrations each year, by borough"
+#| fig-width: 9
+#| fig-height: 5.5
+
+ggplot(plot_data, aes(x = factor(year), y = new_ev, fill = borough)) +
+  geom_col(width = 0.65, color = "white", linewidth = 0.6) +
+  geom_text(data = filter(nyc_total, year >= 2021),
+            aes(x = factor(year), y = new_ev, label = paste0("+", comma(new_ev))),
+            inherit.aes = FALSE, vjust = -0.5, size = 3.6, color = "grey20") +
+  scale_fill_manual(values = borough_colors, breaks = borough_order) +
+  scale_y_continuous(labels = comma, expand = expansion(mult = c(0, 0.12))) +
+  labs(title    = "Net new EV registrations in New York City by borough, 2021–2025",
+       subtitle = "Change in year-end registered EVs (BEV + PHEV); label shows NYC total",
+       x = NULL, y = "Net new EVs", fill = "Borough",
+       caption  = "Source: Atlas EV Hub, NY DMV registration snapshots (January of following year)") +
+  theme_minimal(base_size = 12) +
+  theme(panel.grid.major.x = element_blank(),
+        panel.grid.minor   = element_blank(),
+        plot.title         = element_text(face = "bold"))
+```
+
+The number of electric vehicles in each administrative region has also changed. In 2021, Manhattan had approximately 27% of the city's electric vehicles, second only to Queens; But by 2025, its share has dropped to below 15%, only slightly higher than Staten Island. The number of electric vehicles in Queens has increased from about one-third to over 40%. One possible reason is that the proportion of Manhattan residents owning cars is relatively low, and the number of new electric vehicles mainly comes from other administrative districts.
+
+## Why Did 2023 Spike? Connecting Registrations to Policy
+
+### Exploring the ride-hail data with team
+Online ride hailing accounts for a large proportion of the streets in New York City, so I checked TLC's online ride hailing dataset in New York City and studied the policies behind it and tried to help my team member Fateen. However, many datasets cannot directly support our research objectives: they describe travel, base, and license plate information rather than how many electric vehicles are in each administrative district, and their time coverage does not match our research. Ultimately, Fateen adjusted the research direction of the issue. Nevertheless, this research is still valuable to me because it was through this study that I learned about the 'Green Mobility Plan'. The plan was adopted by TLC in October 2023, requiring Uber and Lyft to schedule all trips to zero emission or accessible vehicles by 2030.
+
+### State rebates
+
+While researching relevant policies, I also collected data from New York State's Drive Clean Rebate program, which records every subsidy of up to $2000 issued to new electric vehicle buyers since 2017. This overlaps with Rayyong's research. When I compared her research results with my registration volume, I found that the increase in 2023 was very significant in both, which made me curious about what else happened that year.
+
+```{r}
+#| label: download-rebates
+
+rebate_file <- file.path(DATA_DIR, "nyc_ev_rebates.csv")
+
+if (!file.exists(rebate_file)) {
+  # Ask data.ny.gov's API to count rebates by county and year for us,
+  # so we download a few dozen rows instead of every individual rebate
+  rebate_url <- paste0(
+    "https://data.ny.gov/resource/thd2-fu8y.csv?",
+    "$select=county, date_extract_y(submitted_date) AS yr, count(*) AS rebates",
+    "&$where=upper(county) in('BRONX','KINGS','NEW YORK','QUEENS','RICHMOND')",
+    "&$group=county, yr",
+    "&$limit=5000")
+  download.file(URLencode(rebate_url), destfile = rebate_file, mode = "wb")
+}
+
+rebates <- read_csv(rebate_file, show_col_types = FALSE) |>
+  mutate(borough = case_match(toupper(county),
+                              "BRONX"    ~ "Bronx",
+                              "KINGS"    ~ "Brooklyn",
+                              "NEW YORK" ~ "Manhattan",
+                              "QUEENS"   ~ "Queens",
+                              "RICHMOND" ~ "Staten Island")) |>
+  summarize(rebates = sum(rebates), .by = c(borough, yr)) |>
+  rename(year = yr)
+```
+
+### Federal tax credits
+
+The last piece  is at the federal level. The Inflation Reduction Act signed in 2022 stipulates that starting from 2023, purchasing a new electric vehicle can receive a maximum tax credit of $7500, and purchasing a used electric vehicle can receive a maximum tax credit of $4000. The new procurement rules for battery minerals and components will take effect on April 18, 2023, and the tax credit policy will be terminated for vehicles purchased after September 30, 2025.
+Overall, these time points are basically consistent with the electric vehicle registration curve: the federal tax credit policy was implemented in January 2023, and the credit amount almost doubled between 2022 and 2023. The green travel plan was passed in October of the same year, and with the end of the federal tax credit policy, the growth rate slowed down in 2025.
+
+```{r}
+#| label: fig-policy
+#| fig-cap: "Net new EV registrations compared with Drive Clean Rebates, NYC"
+#| fig-width: 9
+#| fig-height: 5
+
+policy_compare <- nyc_total |>
+  filter(year >= 2021) |>
+  select(year, `Net new EV registrations` = new_ev) |>
+  left_join(rebates |>
+              summarize(`Drive Clean Rebates` = sum(rebates), .by = year),
+            by = "year") |>
+  pivot_longer(-year, names_to = "measure", values_to = "vehicles")
+
+ggplot(policy_compare, aes(x = factor(year), y = vehicles, fill = measure)) +
+  geom_col(position = position_dodge(width = 0.75), width = 0.7) +
+  annotate("text", x = 3, y = 26500, size = 3.3, color = "grey20",
+           label = "IRA credits begin (Jan)\nGreen Rides adopted (Oct)") +
+  annotate("text", x = 5, y = 12500, size = 3.3, color = "grey20",
+           label = "Federal credits end\n(Sep 30)") +
+  scale_fill_manual(values = c("Net new EV registrations" = "#2a78d6",
+                               "Drive Clean Rebates"      = "#eda100")) +
+  scale_y_continuous(labels = comma, expand = expansion(mult = c(0, 0.2))) +
+  labs(title    = "EV growth and rebates both peaked in 2023",
+       subtitle = "Vehicles per year, New York City",
+       x = NULL, y = "Vehicles", fill = NULL,
+       caption  = "Sources: Atlas EV Hub (registrations); NYSERDA Drive Clean Rebate data (rebates)") +
+  theme_minimal(base_size = 12) +
+  theme(panel.grid.major.x = element_blank(),
+        panel.grid.minor   = element_blank(),
+        legend.position    = "top",
+        plot.title         = element_text(face = "bold"))
+```
+
+Subsidies and net registrations fluctuate synchronously, reaching their peak in 2023. The annual subsidy amount is lower than the new registration volume, only about 55% to 90% of the latter, because some electric vehicles do not meet the subsidy conditions, such as higher priced models, used cars, and fleet registered vehicles. The overlap in subsidy distribution time indicates a correlation between incentive measures and the growth of electric vehicles, but due to the simultaneous introduction of multiple policies, it is not possible to determine the specific contribution of each policy through comparison.
+
+## Final Report: Do More Rebates Mean Cleaner Air?
+
+For the team's summary report, I created a scatter plot comparing the electric vehicle subsidies and air quality in each administrative district.
+I used air quality data from the New York City Community Air Survey for the past five years (2020-2024), as well as annual averages of three pollutants: nitrogen dioxide (NO ₂) and fine particulate matter (PM2.5), and ozone.
+
+```{r}
+#| label: download-air
+
+library(httr2)   # sends web requests more reliably than download.file()
+
+air_file <- file.path(DATA_DIR, "Air_Quality_boroughs.csv")
+
+if (!file.exists(air_file)) {
+  # Ask NYC Open Data's API for borough-level rows only (a few thousand rows)
+  request("https://data.cityofnewyork.us/resource/c3uy-2p5r.csv") |>
+    req_url_query(`$where` = "geo_type_name = 'Borough'",
+                  `$limit` = 50000) |>
+    req_user_agent("STA 9750 student project") |>   # identify ourselves to the server
+    req_retry(max_tries = 3) |>                     # try again if the connection drops
+    req_perform(path = air_file)                     # save the response straight to a file
+}
+
+# The API uses short lowercase column names (geo_place_name instead of "Geo Place Name")
+air <- read_csv(air_file, show_col_types = FALSE) |>
+  filter((name %in% c("Nitrogen dioxide (NO2)", "Fine particles (PM 2.5)") &
+            measure == "Annual mean") |
+         (name == "Ozone (O3)" & measure == "Summer mean")) |>
+  transmute(borough   = geo_place_name,
+            year      = as.integer(time_period),
+            pollutant = name,
+            value     = data_value)
+
+scatter_data <- air |>
+  inner_join(rebates, by = c("borough", "year")) |>
+  filter(year >= 2020, year <= 2024) |>
+  mutate(pollutant = case_match(pollutant,
+                                "Nitrogen dioxide (NO2)"  ~ "Nitrogen dioxide (NO2), ppb",
+                                "Fine particles (PM 2.5)" ~ "Fine particles (PM2.5), µg/m³",
+                                "Ozone (O3)"              ~ "Ozone (O3, summer), ppb"),
+         pollutant = factor(pollutant, levels = c("Nitrogen dioxide (NO2), ppb",
+                                                  "Fine particles (PM2.5), µg/m³",
+                                                  "Ozone (O3, summer), ppb")),
+         borough   = factor(borough, levels = borough_order))
+
+# Correlation between rebates and each pollutant (-1 to 1; near 0 = no relationship)
+scatter_data |>
+  summarize(correlation = round(cor(rebates, value), 2), .by = pollutant) |>
+  kable()
+```
+Each point below is one borough in one year, and the black line is the linear trend. The animation adds one year at a time and recalculates the trend line using every point shown.
+
+```{r}
+#| label: fig-scatter
+#| fig-cap: "EV rebates vs. air quality by borough, 2020–2024 (animated)"
+
+# For each frame (year), keep every point up to and including that year
+anim_points <- map(2020:2024, function(y) {
+  scatter_data |> filter(year <= y) |> mutate(frame = y)
+}) |>
+  list_rbind()
+
+# Fit a straight line for each frame and pollutant, and keep its two end points
+anim_lines <- anim_points |>
+  group_by(frame, pollutant) |>
+  reframe({
+    fit  <- lm(value ~ rebates)
+    ends <- tibble(rebates = range(rebates))
+    ends |> mutate(value = predict(fit, newdata = ends))
+  })
+
+anim_plot <- ggplot() +
+  geom_point(data = anim_points, aes(x = rebates, y = value, color = borough),
+             size = 2.5, alpha = 0.85) +
+  geom_line(data = anim_lines, aes(x = rebates, y = value),
+            color = "grey20", linewidth = 0.8) +
+  facet_wrap(~ pollutant, scales = "free_y") +
+  scale_x_continuous(labels = comma) +
+  scale_color_manual(values = borough_colors, name = "Borough") +
+  labs(title    = "EV rebates vs. air quality by borough, 2020–{current_frame}",
+       subtitle = "Each point is one borough in one year; black line is the linear trend",
+       x = "Number of EV rebates in the year", y = NULL,
+       caption  = "Sources: NYSERDA Drive Clean Rebate (data.ny.gov); NYC DOHMH Air Quality (NYC Open Data)") +
+  theme_bw() +
+  theme(legend.position = "bottom") +
+  transition_manual(frame)   # play one frame per year
+
+# 5 frames (one per year) + 3 extra copies of the last frame, so 2024 stays on screen longer.
+# The pause frames count toward nframes, so nframes must be 5 + 3 = 8.
+# gifski_renderer() stitches the frames into an animated GIF (needs the gifski package).
+animate(anim_plot, nframes = 8, fps = 1, end_pause = 3,
+        width = 1000, height = 450, units = "px", res = 100,
+        renderer = gifski_renderer())
+```
+
+For nitrogen dioxide (NO ₂) and PM ₂ ₅, the trend line is almost horizontal, and the correlation is close to zero: administrative regions and years that receive more subsidies have not brought significant improvements in air quality. The differences between administrative regions far outweigh the impact of subsidies. Even with moderate subsidies, Manhattan still has the highest concentration of nitrogen dioxide, while Staten Island has the lowest concentration. The concentration of ozone increases significantly with the distribution of subsidies, but this is only a coincidence in time and not a sign that electric vehicles will produce ozone. Subsidies will peak in 2023 and 2024, and the concentration of ozone in the summer of these two years is also abnormally high, which largely depends on heat and sunlight.
+These results are consistent with the research I consulted in the summary report. A study in California found that with the popularity of electric vehicles, nitrogen dioxide concentrations have decreased, but the most conclusive evidence comes from comparing five-year data from approximately 1700 communities. Due to the fact that the data only covers five administrative regions with a time span of five years, and the proportion of electric vehicles in all vehicles is still very small, our data is too rough to detect such a significant impact.
